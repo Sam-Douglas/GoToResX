@@ -9,13 +9,15 @@ namespace GoToResX.Core;
 
 /// <summary>The outcome of ResxLocator.Locate.</summary>
 /// <param name="ResxPath">The .resx file to open (the neutral one if there is one), or null if none was found.</param>
-/// <param name="LocalizerType">The full name of the localizer's T, as far as it could be resolved.</param>
+/// <param name="LocalizerType">The full name of the localizer's T or of the resource class, as far as it could be resolved.</param>
 /// <param name="ExpectedResourceName">The resource name the runtime looks for, e.g. Project.Web.Resources.Pages.Index.</param>
-public sealed class ResxLocation(string? resxPath, string localizerType, string expectedResourceName)
+/// <param name="Reason">Why no file was found, when it's something other than no resx matching.</param>
+public sealed class ResxLocation(string? resxPath, string localizerType, string expectedResourceName, string? reason = null)
 {
     public string? ResxPath { get; } = resxPath;
     public string LocalizerType { get; } = localizerType;
     public string ExpectedResourceName { get; } = expectedResourceName;
+    public string? Reason { get; } = reason;
 }
 
 /// <summary>
@@ -43,12 +45,12 @@ public static class ResxLocator
     private static readonly string[] SkippedFolders = ["bin", "obj", "node_modules", ".vs", ".git"];
 
     /// <summary>
-    /// Finds the .resx file for the localizer used in a Razor component.
+    /// Finds the .resx file for the localizer or resource class used in a Razor component.
     /// </summary>
     /// <param name="razorFilePath">Full path of the .razor file.</param>
     /// <param name="razorText">The file's current text (may have unsaved edits).</param>
-    /// <param name="caretLineText">The line the caret is on, used to pick a localizer when the component has several.</param>
-    /// <param name="caretColumn">The caret's position within that line, used when the line uses several localizers.</param>
+    /// <param name="caretLineText">The line the caret is on, used to pick a localizer or resource class when the component uses several.</param>
+    /// <param name="caretColumn">The caret's position within that line, used when the line uses several.</param>
     /// <returns>Null if the file isn't inside a project.</returns>
     public static ResxLocation? Locate(string razorFilePath, string razorText, string? caretLineText, int? caretColumn = null)
     {
@@ -68,9 +70,28 @@ public static class ResxLocator
             .Concat(codeBehindText is null ? [] : FindLocalizers(codeBehindText))
             .Concat(ImportsFiles(razorFilePath, projectDir).SelectMany(path => FindLocalizers(File.ReadAllText(path))))
             .ToList();
+        var resourceClasses = FindResourceClasses(files).ToList();
 
-        // A component with no localizer of its own: assume the one it would use is IStringLocalizer<ThisComponent>.
-        var typeName = ChooseLocalizer(localizers, caretLineText, caretColumn, componentName)?.TypeName ?? componentName;
+        List<Usage> lineUsages = string.IsNullOrEmpty(caretLineText)
+            ? []
+            : LocalizerUsages(caretLineText!, localizers).Concat(ResourceClassUsages(caretLineText!, resourceClasses)).ToList();
+        var picked = PickByCaret(lineUsages, caretColumn);
+
+        if (picked?.Classes is { } pickedClasses)
+            return ForResourceClass(pickedClasses);
+
+        var localizer = picked?.Localizer ?? DefaultLocalizer(localizers, componentName);
+        if (localizer is null)
+        {
+            // No localizers at all: the component may use resource classes directly.
+            var firstClassUsage = FirstUsage(ResourceClassUsages(razorText, resourceClasses))
+                ?? (codeBehindText is null ? null : FirstUsage(ResourceClassUsages(codeBehindText, resourceClasses)));
+            if (firstClassUsage is not null)
+                return ForResourceClass(firstClassUsage.Classes!);
+        }
+
+        // Nothing to go on: assume the component would use IStringLocalizer<ThisComponent>.
+        var typeName = localizer?.TypeName ?? componentName;
         var fullTypeName = ResolveTypeName(typeName, componentName, razorFilePath, razorText, codeBehindText, projectDir, rootNamespace, files);
 
         var resourcesPath = FindResourcesPath(files);
@@ -134,38 +155,119 @@ public static class ResxLocator
     public static (string TypeName, string VariableName)? ChooseLocalizer(
         IReadOnlyList<(string TypeName, string VariableName)> localizers, string? caretLineText, int? caretColumn, string componentName)
     {
-        if (localizers.Count == 0)
-            return null;
+        var picked = string.IsNullOrEmpty(caretLineText) ? null : PickByCaret(LocalizerUsages(caretLineText!, localizers).ToList(), caretColumn);
+        return picked?.Localizer ?? DefaultLocalizer(localizers, componentName);
+    }
 
-        if (!string.IsNullOrEmpty(caretLineText))
-        {
-            var usages = localizers
-                .SelectMany(localizer => Regex.Matches(caretLineText, $@"(?<![\w.])@?{Regex.Escape(localizer.VariableName)}\s*\[")
-                    .Cast<Match>()
-                    .Select(m => (Localizer: localizer, Start: m.Index, End: UsageEnd(caretLineText!, m.Index + m.Length))))
-                .OrderBy(u => u.Start)
-                .ToList();
-
-            if (usages.Count > 0)
-            {
-                if (caretColumn is not { } column)
-                    return usages[0].Localizer;
-
-                return usages
-                    .OrderBy(u => column < u.Start ? u.Start - column : column > u.End ? column - u.End : 0)
-                    .ThenBy(u => u.Start)
-                    .First()
-                    .Localizer;
-            }
-        }
-
+    /// <summary>The one whose type argument is the component itself, else the first one declared.</summary>
+    private static (string TypeName, string VariableName)? DefaultLocalizer(
+        IReadOnlyList<(string TypeName, string VariableName)> localizers, string componentName)
+    {
         foreach (var localizer in localizers)
         {
             if (SimpleName(localizer.TypeName) == componentName)
                 return localizer;
         }
 
-        return localizers[0];
+        return localizers.Count > 0 ? localizers[0] : null;
+    }
+
+    /// <summary>A localizer or resource class used in some text, and where.</summary>
+    private sealed class Usage(int start, int end, (string TypeName, string VariableName)? localizer, IReadOnlyList<ResourceClass>? classes)
+    {
+        public int Start { get; } = start;
+        public int End { get; } = end;
+        public (string TypeName, string VariableName)? Localizer { get; } = localizer;
+
+        /// <summary>The resource classes the usage could mean: one, unless an unqualified name matches several.</summary>
+        public IReadOnlyList<ResourceClass>? Classes { get; } = classes;
+    }
+
+    /// <summary>A class generated from a .resx by Visual Studio's resx code generator, e.g. SharedStrings in SharedStrings.Designer.cs.</summary>
+    private sealed class ResourceClass(string name, string ns, string resxPath)
+    {
+        public string Name { get; } = name;
+        public string Namespace { get; } = ns;
+        public string ResxPath { get; } = resxPath;
+        public string FullName => Namespace.Length == 0 ? Name : Namespace + "." + Name;
+    }
+
+    /// <summary>The usage the caret is in, else the nearest one, else the leftmost when there's no caret column.</summary>
+    private static Usage? PickByCaret(IReadOnlyList<Usage> usages, int? caretColumn)
+    {
+        var ordered = usages.OrderBy(u => u.Start);
+        if (caretColumn is not { } column)
+            return ordered.FirstOrDefault();
+
+        return ordered
+            .OrderBy(u => column < u.Start ? u.Start - column : column > u.End ? column - u.End : 0)
+            .FirstOrDefault();
+    }
+
+    private static Usage? FirstUsage(IEnumerable<Usage> usages) => usages.OrderBy(u => u.Start).FirstOrDefault();
+
+    /// <summary>Uses of the localizers in the text, e.g. Localizer["Title"].</summary>
+    private static IEnumerable<Usage> LocalizerUsages(string text, IEnumerable<(string TypeName, string VariableName)> localizers) =>
+        localizers.SelectMany(localizer => Regex.Matches(text, $@"(?<![\w.])@?{Regex.Escape(localizer.VariableName)}\s*\[")
+            .Cast<Match>()
+            .Select(m => new Usage(m.Index, UsageEnd(text, m.Index + m.Length), localizer, null)));
+
+    /// <summary>
+    /// Uses of the resource classes in the text, e.g. SharedStrings.Hello or Project.Strings.SharedStrings.Hello.
+    /// A qualified use must match the class's namespace (or the end of it).
+    /// </summary>
+    private static IEnumerable<Usage> ResourceClassUsages(string text, IReadOnlyList<ResourceClass> classes)
+    {
+        foreach (var sameName in classes.GroupBy(c => c.Name))
+        {
+            var pattern = $@"(?<![\w.])(?<qualifier>(?:[A-Za-z_]\w*\.)*){Regex.Escape(sameName.Key)}\.(?<member>[A-Za-z_]\w*)";
+            foreach (Match match in Regex.Matches(text, pattern))
+            {
+                // File names such as SharedStrings.resx or SharedStrings.Designer.cs aren't uses of the class.
+                if (match.Groups["member"].Value is "resx" or "Designer")
+                    continue;
+
+                var qualifier = match.Groups["qualifier"].Value.TrimEnd('.');
+                var candidates = sameName
+                    .Where(c => qualifier.Length == 0 || c.Namespace == qualifier || c.Namespace.EndsWith("." + qualifier, StringComparison.Ordinal))
+                    .ToList();
+
+                if (candidates.Count > 0)
+                    yield return new Usage(match.Index, match.Index + match.Length, null, candidates);
+            }
+        }
+    }
+
+    /// <summary>Every X.Designer.cs with an X.resx beside it that Visual Studio's resx code generator made.</summary>
+    private static IEnumerable<ResourceClass> FindResourceClasses(IEnumerable<string> files)
+    {
+        foreach (var designer in files.Where(f => f.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase)))
+        {
+            var fileName = Path.GetFileName(designer);
+            var name = fileName.Substring(0, fileName.Length - ".Designer.cs".Length);
+            var resx = Path.Combine(Path.GetDirectoryName(designer)!, name + ".resx");
+            if (!File.Exists(resx))
+                continue;
+
+            // Form designers (WinForms) also sit beside a .resx; only the resx code generator writes this.
+            var text = File.ReadAllText(designer);
+            if (!text.Contains("StronglyTypedResourceBuilder"))
+                continue;
+
+            var ns = CSharpNamespace.Match(text);
+            yield return new ResourceClass(name, ns.Success ? ns.Groups["ns"].Value : "", resx);
+        }
+    }
+
+    /// <summary>The resx beside the resource class, unless an unqualified name could mean several classes.</summary>
+    private static ResxLocation ForResourceClass(IReadOnlyList<ResourceClass> classes)
+    {
+        if (classes.Count == 1)
+            return new ResxLocation(classes[0].ResxPath, classes[0].FullName, classes[0].FullName);
+
+        var name = classes[0].Name;
+        return new ResxLocation(null, name, name,
+            $"{name} could be any of {string.Join(", ", classes.Select(c => c.FullName))}, so it can't tell which resx to open.");
     }
 
     /// <summary>Where a usage such as Localizer["Title"] ends: just after its closing bracket, or the end of the line.</summary>

@@ -67,7 +67,7 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
             if (location is null)
                 ShowStatus($"{Path.GetFileName(active.Path)} isn't inside a project (no .csproj found above it).");
             else if (location.ResxPath is null)
-                ShowStatus($"No resource file found for {location.LocalizerType}. Expected resource: {location.ExpectedResourceName}.");
+                ShowStatus(location.Reason ?? $"No resource file found for {location.LocalizerType}. Expected resource: {location.ExpectedResourceName}.");
             else
                 VsShellUtilities.OpenDocument(package, location.ResxPath);
         }).FileAndForget("GoToResX/GoToResx");

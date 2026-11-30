@@ -32,6 +32,112 @@ public sealed class ResxLocatorTests : IDisposable
     private ResxLocation? Locate(string razorPath, string? caretLine = null) =>
         ResxLocator.Locate(razorPath, File.ReadAllText(razorPath), caretLine);
 
+    /// <summary>A resx with a resource class beside it, as Visual Studio's resx code generator makes them. Returns the resx path.</summary>
+    private string ResourceClass(string folder, string ns, string name)
+    {
+        Write($"{folder}/{name}.Designer.cs", $$"""
+            namespace {{ns}} {
+                [global::System.CodeDom.Compiler.GeneratedCodeAttribute("System.Resources.Tools.StronglyTypedResourceBuilder", "17.0.0.0")]
+                internal class {{name}} {
+                    internal static string Hello => "";
+                }
+            }
+            """);
+        return Write($"{folder}/{name}.resx");
+    }
+
+    private void WebProject()
+    {
+        Write("Project.Web/Project.Web.csproj", "<Project />");
+        Write("Project.Web/Program.cs", ProgramWithResourcesPath);
+    }
+
+    [Fact]
+    public void OpensTheResxBesideAResourceClassUsedDirectly()
+    {
+        WebProject();
+        var resx = ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        var razor = Write("Project.Web/Pages/Index.razor", "<h1>@SharedStrings.Hello</h1>");
+
+        Assert.Equal(resx, Locate(razor, "<h1>@SharedStrings.Hello</h1>")!.ResxPath);
+    }
+
+    [Fact]
+    public void OpensTheResxForAFullyQualifiedResourceClass()
+    {
+        WebProject();
+        ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        var other = ResourceClass("Project.Web/Other", "Project.Web.Other", "SharedStrings");
+        const string line = "<h1>@Project.Web.Other.SharedStrings.Hello</h1>";
+        var razor = Write("Project.Web/Pages/Index.razor", line);
+
+        Assert.Equal(other, Locate(razor, line)!.ResxPath);
+    }
+
+    [Fact]
+    public void DoesNotGuessBetweenResourceClassesWithTheSameName()
+    {
+        WebProject();
+        ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        ResourceClass("Project.Web/Other", "Project.Web.Other", "SharedStrings");
+        const string line = "<h1>@SharedStrings.Hello</h1>";
+        var razor = Write("Project.Web/Pages/Index.razor", line);
+
+        var result = Locate(razor, line)!;
+
+        Assert.Null(result.ResxPath);
+        Assert.Contains("Project.Web.Strings.SharedStrings", result.Reason);
+        Assert.Contains("Project.Web.Other.SharedStrings", result.Reason);
+    }
+
+    [Fact]
+    public void IgnoresFormDesignersBesideAResx()
+    {
+        WebProject();
+        Write("Project.Web/Forms/MainForm.Designer.cs", "namespace Project.Web.Forms { partial class MainForm { } }");
+        Write("Project.Web/Forms/MainForm.resx");
+        const string line = "<h1>@MainForm.Title</h1>";
+        var razor = Write("Project.Web/Pages/Index.razor", line);
+
+        Assert.Null(Locate(razor, line)!.ResxPath);
+    }
+
+    [Theory]
+    [InlineData(5, "Index.resx")]          // inside @Localizer["Title"]
+    [InlineData(25, "SharedStrings.resx")] // inside @SharedStrings.Hello
+    public void PicksTheLocalizerOrResourceClassUnderTheCaret(int column, string expectedFile)
+    {
+        WebProject();
+        ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        Write("Project.Web/Resources/Pages/Index.resx");
+        const string line = "<p>@Localizer[\"Title\"] @SharedStrings.Hello</p>";
+        var razor = Write("Project.Web/Pages/Index.razor", "@inject IStringLocalizer<Index> Localizer\n" + line);
+
+        Assert.Equal(expectedFile, Path.GetFileName(ResxLocator.Locate(razor, File.ReadAllText(razor), line, column)!.ResxPath));
+    }
+
+    [Fact]
+    public void PrefersTheComponentsLocalizerOverResourceClassesWhenTheCaretIsElsewhere()
+    {
+        WebProject();
+        ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        var own = Write("Project.Web/Resources/Pages/Index.resx");
+        var razor = Write("Project.Web/Pages/Index.razor", "@inject IStringLocalizer<Index> Localizer\n<p>@SharedStrings.Hello</p>\n<div>");
+
+        Assert.Equal(own, Locate(razor, "<div>")!.ResxPath);
+    }
+
+    [Fact]
+    public void UsesTheFirstResourceClassInTheFileWhenThereAreNoLocalizers()
+    {
+        WebProject();
+        var first = ResourceClass("Project.Web/Strings", "Project.Web.Strings", "SharedStrings");
+        ResourceClass("Project.Web/Strings", "Project.Web.Strings", "PageStrings");
+        var razor = Write("Project.Web/Pages/Index.razor", "<h1>@SharedStrings.Hello</h1>\n<p>@PageStrings.Hello</p>\n<div>");
+
+        Assert.Equal(first, Locate(razor, "<div>")!.ResxPath);
+    }
+
     [Fact]
     public void FindsResxUnderResourcesPathMirroringTheNamespace()
     {
