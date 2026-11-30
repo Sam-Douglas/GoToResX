@@ -89,7 +89,7 @@ public static class ResxLocator
         {
             // Don't fall back to a resx that belongs to another component with the same name, e.g. Pages/Index.resx for Pages/Admin/Index.razor.
             var taken = OtherComponentsResourceNames(SimpleName(fullTypeName), fullTypeName, files, projectDir, rootNamespace, resourcesPath);
-            match = ClosestByName(resxFiles.Where(f => !taken.Contains(Manifest(f))), SimpleName(fullTypeName), expected, Manifest);
+            match = OnlyResxNamed(resxFiles.Where(f => !taken.Contains(Manifest(f))), SimpleName(fullTypeName));
         }
 
         return new ResxLocation(match, fullTypeName, expected);
@@ -400,27 +400,22 @@ public static class ResxLocator
     }
 
     /// <summary>
-    /// The .resx named after the type whose resource name shares the most leading parts with the expected one,
-    /// e.g. Resources/Pages/Index.resx over Resources/Index.resx for Resources.Pages.Admin.Index.
+    /// The resx named after the type (e.g. Index.resx or Pages.Index.resx), but only if there's exactly one.
+    /// Its culture files count as the same resx. With several to choose from, it would be a guess, so null.
     /// </summary>
-    private static string? ClosestByName(IEnumerable<string> resxFiles, string simpleName, string expected, Func<string, string> manifestName)
+    private static string? OnlyResxNamed(IEnumerable<string> resxFiles, string simpleName)
     {
-        var expectedParts = expected.Split('.');
+        var candidates = resxFiles
+            .Where(f =>
+            {
+                var name = Path.GetFileNameWithoutExtension(WithoutCulture(f));
+                return string.Equals(name, simpleName, StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith("." + simpleName, StringComparison.OrdinalIgnoreCase);
+            })
+            .ToList();
 
-        return resxFiles
-            .Where(f => string.Equals(Path.GetFileNameWithoutExtension(f), simpleName, StringComparison.OrdinalIgnoreCase)
-                     || Path.GetFileNameWithoutExtension(f).EndsWith("." + simpleName, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(f => SharedLeadingParts(manifestName(f).Split('.'), expectedParts))
-            .ThenBy(f => f.Length)
-            .FirstOrDefault();
-    }
-
-    private static int SharedLeadingParts(string[] x, string[] y)
-    {
-        var i = 0;
-        while (i < x.Length && i < y.Length && string.Equals(x[i], y[i], StringComparison.OrdinalIgnoreCase))
-            i++;
-        return i;
+        var distinct = candidates.Select(WithoutCulture).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        return distinct == 1 ? candidates[0] : null;
     }
 
     private static string ComponentName(string razorFilePath) => Path.GetFileNameWithoutExtension(razorFilePath);

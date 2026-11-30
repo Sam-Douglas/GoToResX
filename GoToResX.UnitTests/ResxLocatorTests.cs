@@ -82,18 +82,30 @@ public sealed class ResxLocatorTests : IDisposable
     }
 
     [Fact]
-    public void FallsBackToResxWithTheSameNameWhenItIsInTheWrongPlace()
+    public void FallsBackToTheOnlyResxWithTheSameNameWhenItIsInTheWrongPlace()
+    {
+        Write("Project.Web/Project.Web.csproj", "<Project />");
+        Write("Project.Web/Program.cs", ProgramWithResourcesPath);
+        var razor = Write("Project.Web/Pages/Admin/Index.razor", IndexRazor);
+        var misplaced = Write("Project.Web/Resources/Index.resx");
+        Write("Project.Web/Resources/Index.fr.resx");
+
+        var result = Locate(razor);
+
+        Assert.Equal("Project.Web.Resources.Pages.Admin.Index", result!.ExpectedResourceName);
+        Assert.Equal(misplaced, result.ResxPath);
+    }
+
+    [Fact]
+    public void DoesNotGuessBetweenSeveralResxWithTheSameName()
     {
         Write("Project.Web/Project.Web.csproj", "<Project />");
         Write("Project.Web/Program.cs", ProgramWithResourcesPath);
         var razor = Write("Project.Web/Pages/Admin/Index.razor", IndexRazor);
         Write("Project.Web/Resources/Index.resx");
-        var closer = Write("Project.Web/Resources/Pages/Index.resx");
+        Write("Project.Web/Resources/Pages/Index.resx");
 
-        var result = Locate(razor);
-
-        Assert.Equal("Project.Web.Resources.Pages.Admin.Index", result!.ExpectedResourceName);
-        Assert.Equal(closer, result.ResxPath);
+        Assert.Null(Locate(razor)!.ResxPath);
     }
 
     [Fact]
