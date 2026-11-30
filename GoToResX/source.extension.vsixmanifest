@@ -7,7 +7,7 @@
     <MoreInfo>https://github.com/Sam-Douglas/GoToResX</MoreInfo>
     <License>Resources\LICENSE.txt</License>
     <Icon>Resources\Icon.png</Icon>
-    <Tags>resx, localization, blazor, razor, IStringLocalizer</Tags>
+    <Tags>resx;localization;blazor;razor;IStringLocalizer</Tags>
     <Preview>true</Preview>
   </Metadata>
   <Installation>
