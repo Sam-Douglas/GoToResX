@@ -6,6 +6,6 @@
     "tags": [ "resx", "localization", "blazor", "razor" ]
   },
   "overview": "README.md",
-  "publisher": "your-marketplace-publisher-id",
+  "publisher": "samjsddevelopment",
   "repo": "https://github.com/Sam-Douglas/GoToResX"
 }
