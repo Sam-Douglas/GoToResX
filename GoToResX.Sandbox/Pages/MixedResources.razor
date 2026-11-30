@@ -1,0 +1,12 @@
+@page "/mixed"
+@inject IStringLocalizer<MixedResources> Localizer
+
+<h1>@Localizer["Title"]</h1>
+<p>@SharedStrings.Hello</p>
+<p>@PageStrings.Welcome</p>
+<p>@SharedStrings.Hello | @PageStrings.Welcome</p>
+<p>Right-click on the Localizer line: opens Resources/Pages/MixedResources.resx.</p>
+<p>Right-click on the SharedStrings line: opens Strings/SharedStrings.resx.</p>
+<p>Right-click on the PageStrings line: opens Strings/PageStrings.resx.</p>
+<p>Right-click on the line with both: opens the one the caret is on.</p>
+<p>Right-click anywhere else: opens Resources/Pages/MixedResources.resx.</p>

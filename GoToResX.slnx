@@ -6,6 +6,7 @@
     <File Path="vs-publish.json" />
   </Folder>
   <Project Path="GoToResX.Core/GoToResX.Core.csproj" />
+  <Project Path="GoToResX.Sandbox/GoToResX.Sandbox.csproj" />
   <Project Path="GoToResX.UnitTests/GoToResX.UnitTests.csproj" />
   <Project Path="GoToResX/GoToResX.csproj">
     <Deploy />

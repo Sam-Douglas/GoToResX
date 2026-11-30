@@ -1,0 +1,18 @@
+@page "/"
+@inject IStringLocalizer<Index> Localizer
+
+<h1>@Localizer["Title"]</h1>
+<p>Go To ResX opens Resources/Pages/Index.resx, not Index.fr.resx.</p>
+
+<ul>
+    <li><a href="dotted">Dotted resx file name</a></li>
+    <li><a href="two-localizers">Two localizers</a></li>
+    <li><a href="code-behind">Localizer in code-behind</a></li>
+    <li><a href="from-imports">Localizer from _Imports.razor</a></li>
+    <li><a href="misplaced">Resx in the wrong folder</a></li>
+    <li><a href="missing">No resx</a></li>
+    <li><a href="admin">Same page name in another folder, no resx</a></li>
+    <li><a href="culture-only">Only culture resx files</a></li>
+    <li><a href="direct">Resource class used directly</a></li>
+    <li><a href="mixed">Localizer and several resource classes</a></li>
+</ul>
