@@ -48,8 +48,9 @@ public static class ResxLocator
     /// <param name="razorFilePath">Full path of the .razor file.</param>
     /// <param name="razorText">The file's current text (may have unsaved edits).</param>
     /// <param name="caretLineText">The line the caret is on, used to pick a localizer when the component has several.</param>
+    /// <param name="caretColumn">The caret's position within that line, used when the line uses several localizers.</param>
     /// <returns>Null if the file isn't inside a project.</returns>
-    public static ResxLocation? Locate(string razorFilePath, string razorText, string? caretLineText)
+    public static ResxLocation? Locate(string razorFilePath, string razorText, string? caretLineText, int? caretColumn = null)
     {
         var projectFile = FindProjectFile(razorFilePath);
         if (projectFile is null)
@@ -69,7 +70,7 @@ public static class ResxLocator
             .ToList();
 
         // A component with no localizer of its own: assume the one it would use is IStringLocalizer<ThisComponent>.
-        var typeName = ChooseLocalizer(localizers, caretLineText, componentName)?.TypeName ?? componentName;
+        var typeName = ChooseLocalizer(localizers, caretLineText, caretColumn, componentName)?.TypeName ?? componentName;
         var fullTypeName = ResolveTypeName(typeName, componentName, razorFilePath, razorText, codeBehindText, projectDir, rootNamespace, files);
 
         var resourcesPath = FindResourcesPath(files);
@@ -127,21 +128,34 @@ public static class ResxLocator
         LocalizerDeclaration.Matches(text).Cast<Match>().Select(m => (m.Groups["type"].Value, m.Groups["name"].Value));
 
     /// <summary>
-    /// The localizer used on the caret's line; otherwise the one whose type argument is the component itself;
-    /// otherwise the first one declared.
+    /// The localizer used on the caret's line (the usage the caret is in, else the nearest one, else the leftmost when
+    /// there's no caret column); otherwise the one whose type argument is the component itself; otherwise the first one declared.
     /// </summary>
     public static (string TypeName, string VariableName)? ChooseLocalizer(
-        IReadOnlyList<(string TypeName, string VariableName)> localizers, string? caretLineText, string componentName)
+        IReadOnlyList<(string TypeName, string VariableName)> localizers, string? caretLineText, int? caretColumn, string componentName)
     {
         if (localizers.Count == 0)
             return null;
 
         if (!string.IsNullOrEmpty(caretLineText))
         {
-            foreach (var localizer in localizers)
+            var usages = localizers
+                .SelectMany(localizer => Regex.Matches(caretLineText, $@"(?<![\w.])@?{Regex.Escape(localizer.VariableName)}\s*\[")
+                    .Cast<Match>()
+                    .Select(m => (Localizer: localizer, Start: m.Index, End: UsageEnd(caretLineText!, m.Index + m.Length))))
+                .OrderBy(u => u.Start)
+                .ToList();
+
+            if (usages.Count > 0)
             {
-                if (Regex.IsMatch(caretLineText, $@"(?<![\w.])@?{Regex.Escape(localizer.VariableName)}\s*\["))
-                    return localizer;
+                if (caretColumn is not { } column)
+                    return usages[0].Localizer;
+
+                return usages
+                    .OrderBy(u => column < u.Start ? u.Start - column : column > u.End ? column - u.End : 0)
+                    .ThenBy(u => u.Start)
+                    .First()
+                    .Localizer;
             }
         }
 
@@ -152,6 +166,13 @@ public static class ResxLocator
         }
 
         return localizers[0];
+    }
+
+    /// <summary>Where a usage such as Localizer["Title"] ends: just after its closing bracket, or the end of the line.</summary>
+    private static int UsageEnd(string line, int afterOpeningBracket)
+    {
+        var close = line.IndexOf(']', afterOpeningBracket);
+        return close < 0 ? line.Length : close + 1;
     }
 
     /// <summary>The resource name the runtime looks up for fullTypeName.</summary>

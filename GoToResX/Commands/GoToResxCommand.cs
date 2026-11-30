@@ -53,7 +53,7 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
             try
             {
                 // Reads the project's files from disk, so keep it off the UI thread.
-                location = await Task.Run(() => ResxLocator.Locate(active.Path, active.Text, active.CaretLine));
+                location = await Task.Run(() => ResxLocator.Locate(active.Path, active.Text, active.CaretLine, active.CaretColumn));
             }
             catch (Exception ex)
             {
@@ -73,8 +73,8 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
         }).FileAndForget("GoToResX/GoToResx");
     }
 
-    /// <summary>The active editor's file, text and caret line, if it's a .razor file.</summary>
-    private (string Path, string Text, string CaretLine)? GetActiveRazorDocument()
+    /// <summary>The active editor's file, text, caret line and caret column within that line, if it's a .razor file.</summary>
+    private (string Path, string Text, string CaretLine, int CaretColumn)? GetActiveRazorDocument()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
 
@@ -92,11 +92,11 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
             return null;
 
         var caret = view.Caret.Position.BufferPosition;
-        var caretLine = caret.Snapshot.TextBuffer == buffer
-            ? caret.GetContainingLine().GetText()
-            : view.TextSnapshot.GetLineFromPosition(caret.Position).GetText();
+        var line = caret.Snapshot.TextBuffer == buffer
+            ? caret.GetContainingLine()
+            : view.TextSnapshot.GetLineFromPosition(caret.Position);
 
-        return (document.FilePath, buffer.CurrentSnapshot.GetText(), caretLine);
+        return (document.FilePath, buffer.CurrentSnapshot.GetText(), line.GetText(), caret.Position - line.Start.Position);
     }
 
     private void ShowStatus(string message)

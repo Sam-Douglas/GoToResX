@@ -219,8 +219,23 @@ public sealed class ResxLocatorTests : IDisposable
     {
         var localizers = new List<(string, string)> { ("Index", "Localizer"), ("SharedResource", "SharedLoc") };
 
-        Assert.Equal("SharedResource", ResxLocator.ChooseLocalizer(localizers, "<p>@SharedLoc[\"Save\"]</p>", "Index")!.Value.TypeName);
-        Assert.Equal("Index", ResxLocator.ChooseLocalizer(localizers, "<p>@Localizer[\"Save\"]</p>", "Index")!.Value.TypeName);
+        Assert.Equal("SharedResource", ResxLocator.ChooseLocalizer(localizers, "<p>@SharedLoc[\"Save\"]</p>", null, "Index")!.Value.TypeName);
+        Assert.Equal("Index", ResxLocator.ChooseLocalizer(localizers, "<p>@Localizer[\"Save\"]</p>", null, "Index")!.Value.TypeName);
+    }
+
+    [Theory]
+    [InlineData(8, "Index")]            // inside @Localizer["A"]
+    [InlineData(25, "SharedResource")]  // inside @SharedLoc["B"]
+    [InlineData(0, "Index")]            // before both: the nearest
+    [InlineData(19, "Index")]           // between them, nearer the first
+    [InlineData(40, "SharedResource")]  // after both: the nearest
+    [InlineData(null, "Index")]         // no caret column: the leftmost
+    public void PicksTheLocalizerUnderTheCaretWhenALineUsesSeveral(int? column, string expected)
+    {
+        var localizers = new List<(string, string)> { ("SharedResource", "SharedLoc"), ("Index", "Localizer") };
+        const string line = "<p>@Localizer[\"A\"] | @SharedLoc[\"B\"]</p>";
+
+        Assert.Equal(expected, ResxLocator.ChooseLocalizer(localizers, line, column, "Index")!.Value.TypeName);
     }
 
     [Fact]
@@ -228,7 +243,7 @@ public sealed class ResxLocatorTests : IDisposable
     {
         var localizers = new List<(string, string)> { ("SharedResource", "SharedLoc"), ("Index", "Localizer") };
 
-        Assert.Equal("Index", ResxLocator.ChooseLocalizer(localizers, "<div>", "Index")!.Value.TypeName);
+        Assert.Equal("Index", ResxLocator.ChooseLocalizer(localizers, "<div>", 2, "Index")!.Value.TypeName);
     }
 
     [Theory]
