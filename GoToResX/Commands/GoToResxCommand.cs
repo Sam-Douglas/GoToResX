@@ -58,16 +58,16 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
             catch (Exception ex)
             {
                 await package.JoinableTaskFactory.SwitchToMainThreadAsync();
-                ShowMessage($"Couldn't look for the resource file:\n\n{ex.Message}", OLEMSGICON.OLEMSGICON_CRITICAL);
+                ShowStatus($"Couldn't look for the resource file: {ex.Message}");
                 return;
             }
 
             await package.JoinableTaskFactory.SwitchToMainThreadAsync();
 
             if (location is null)
-                ShowMessage($"{Path.GetFileName(active.Path)} isn't inside a project (no .csproj found above it).", OLEMSGICON.OLEMSGICON_WARNING);
+                ShowStatus($"{Path.GetFileName(active.Path)} isn't inside a project (no .csproj found above it).");
             else if (location.ResxPath is null)
-                ShowMessage($"No resource file found for {location.LocalizerType}.\n\nThe runtime looks for the resource {location.ExpectedResourceName}.", OLEMSGICON.OLEMSGICON_WARNING);
+                ShowStatus($"No resource file found for {location.LocalizerType}. Expected resource: {location.ExpectedResourceName}.");
             else
                 VsShellUtilities.OpenDocument(package, location.ResxPath);
         }).FileAndForget("GoToResX/GoToResx");
@@ -99,9 +99,14 @@ internal sealed class GoToResxCommand(AsyncPackage package, IComponentModel comp
         return (document.FilePath, buffer.CurrentSnapshot.GetText(), caretLine);
     }
 
-    private void ShowMessage(string message, OLEMSGICON icon)
+    private void ShowStatus(string message)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        VsShellUtilities.ShowMessageBox(package, message, Title, icon, OLEMSGBUTTON.OLEMSGBUTTON_OK, OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+
+        if (Package.GetGlobalService(typeof(SVsStatusbar)) is IVsStatusbar statusBar)
+        {
+            statusBar.FreezeOutput(0);
+            statusBar.SetText($"{Title}: {message}");
+        }
     }
 }

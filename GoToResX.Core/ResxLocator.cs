@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace GoToResX.Core;
 
 /// <summary>The outcome of ResxLocator.Locate.</summary>
-/// <param name="ResxPath">The neutral .resx file to open, or null if none was found.</param>
+/// <param name="ResxPath">The .resx file to open (the neutral one if there is one), or null if none was found.</param>
 /// <param name="LocalizerType">The full name of the localizer's T, as far as it could be resolved.</param>
 /// <param name="ExpectedResourceName">The resource name the runtime looks for, e.g. Project.Web.Resources.Pages.Index.</param>
 public sealed class ResxLocation(string? resxPath, string localizerType, string expectedResourceName)
@@ -75,12 +75,51 @@ public static class ResxLocator
         var resourcesPath = FindResourcesPath(files);
         var expected = ExpectedResourceName(fullTypeName, rootNamespace, resourcesPath);
 
-        var resxFiles = files.Where(f => f.EndsWith(".resx", StringComparison.OrdinalIgnoreCase) && IsNeutral(f)).ToList();
+        // Neutral files first, then culture files, for projects that only have e.g. Index.en.resx and Index.fr.resx.
+        var resxFiles = files
+            .Where(f => f.EndsWith(".resx", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => IsNeutral(f) ? 0 : 1)
+            .ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        var match = resxFiles.FirstOrDefault(f => string.Equals(ManifestName(f, projectDir, rootNamespace), expected, StringComparison.OrdinalIgnoreCase))
-            ?? ClosestByName(resxFiles, SimpleName(fullTypeName), expected, f => ManifestName(f, projectDir, rootNamespace));
+        string Manifest(string resx) => ManifestName(WithoutCulture(resx), projectDir, rootNamespace);
+
+        var match = resxFiles.FirstOrDefault(f => string.Equals(Manifest(f), expected, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            // Don't fall back to a resx that belongs to another component with the same name, e.g. Pages/Index.resx for Pages/Admin/Index.razor.
+            var taken = OtherComponentsResourceNames(SimpleName(fullTypeName), fullTypeName, files, projectDir, rootNamespace, resourcesPath);
+            match = ClosestByName(resxFiles.Where(f => !taken.Contains(Manifest(f))), SimpleName(fullTypeName), expected, Manifest);
+        }
 
         return new ResxLocation(match, fullTypeName, expected);
+    }
+
+    /// <summary>The resource names expected by other components called simpleName, excluding the type being looked up.</summary>
+    private static HashSet<string> OtherComponentsResourceNames(
+        string simpleName, string fullTypeName, IEnumerable<string> files, string projectDir, string rootNamespace, string? resourcesPath)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var razor in files.Where(f => string.Equals(Path.GetFileName(f), simpleName + ".razor", StringComparison.OrdinalIgnoreCase)))
+        {
+            var behind = razor + ".cs";
+            var otherType = ComponentNamespace(razor, File.ReadAllText(razor), File.Exists(behind) ? File.ReadAllText(behind) : null, projectDir, rootNamespace) + "." + simpleName;
+            if (!string.Equals(otherType, fullTypeName, StringComparison.OrdinalIgnoreCase))
+                names.Add(ExpectedResourceName(otherType, rootNamespace, resourcesPath));
+        }
+
+        return names;
+    }
+
+    /// <summary>Index.fr.resx becomes Index.resx; neutral files are unchanged.</summary>
+    private static string WithoutCulture(string resxPath)
+    {
+        if (IsNeutral(resxPath))
+            return resxPath;
+
+        var name = Path.GetFileNameWithoutExtension(resxPath);
+        return Path.Combine(Path.GetDirectoryName(resxPath)!, name.Substring(0, name.LastIndexOf('.')) + ".resx");
     }
 
     /// <summary>Every IStringLocalizer or IHtmlLocalizer declared in the text, as its type argument and variable name.</summary>
@@ -217,7 +256,7 @@ public static class ResxLocator
         var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
         while (dir is not null)
         {
-            var project = Directory.EnumerateFiles(dir, "*.csproj").FirstOrDefault();
+            var project = SafeEnumerateFiles(dir, "*.csproj").FirstOrDefault();
             if (project is not null)
                 return project;
 
@@ -227,19 +266,55 @@ public static class ResxLocator
         return null;
     }
 
-    /// <summary>The project's RootNamespace property, else its AssemblyName property, else the project file's name.</summary>
+    /// <summary>
+    /// The project's RootNamespace property, else one set in a Directory.Build.props above it, else the project's
+    /// AssemblyName property, else the project file's name.
+    /// </summary>
     public static string GetRootNamespace(string projectFile)
     {
-        var text = File.ReadAllText(projectFile);
-        var match = RootNamespaceProperty.Match(text);
-        if (!match.Success)
-            match = AssemblyNameProperty.Match(text);
+        var projectText = File.ReadAllText(projectFile);
 
-        var name = match.Success && !match.Groups["ns"].Value.Contains("$(")
-            ? match.Groups["ns"].Value
-            : Path.GetFileNameWithoutExtension(projectFile);
+        var name = PropertyValue(RootNamespaceProperty, projectText)
+            ?? DirectoryBuildProps(projectFile).Select(props => PropertyValue(RootNamespaceProperty, File.ReadAllText(props))).FirstOrDefault(value => value is not null)
+            ?? PropertyValue(AssemblyNameProperty, projectText)
+            ?? Path.GetFileNameWithoutExtension(projectFile);
 
         return string.Join(".", name.Split('.').Select(SanitizeIdentifier));
+    }
+
+    /// <summary>The property's value, or null if it isn't set or uses MSBuild variables.</summary>
+    private static string? PropertyValue(Regex property, string text)
+    {
+        var match = property.Match(text);
+        return match.Success && !match.Groups["ns"].Value.Contains("$(") ? match.Groups["ns"].Value : null;
+    }
+
+    /// <summary>Directory.Build.props files from the project's folder upwards, nearest first.</summary>
+    private static IEnumerable<string> DirectoryBuildProps(string projectFile)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(projectFile));
+        while (dir is not null)
+        {
+            var props = Path.Combine(dir, "Directory.Build.props");
+            if (File.Exists(props))
+                yield return props;
+
+            dir = Path.GetDirectoryName(dir);
+        }
+    }
+
+    private static IEnumerable<string> SafeEnumerateFiles(string dir, string pattern)
+    {
+        try { return Directory.EnumerateFiles(dir, pattern).ToList(); }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+    }
+
+    private static IEnumerable<string> SafeEnumerateDirectories(string dir)
+    {
+        try { return Directory.EnumerateDirectories(dir).ToList(); }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
     }
 
     private static IEnumerable<string> EnumerateProjectFiles(string projectDir)
@@ -251,22 +326,21 @@ public static class ResxLocator
         {
             var dir = pending.Pop();
 
-            IEnumerable<string> entries;
-            try { entries = Directory.EnumerateFiles(dir).ToList(); }
-            catch (IOException) { continue; }
-            catch (UnauthorizedAccessException) { continue; }
-
-            foreach (var file in entries)
+            foreach (var file in SafeEnumerateFiles(dir, "*"))
                 yield return file;
 
-            foreach (var sub in Directory.EnumerateDirectories(dir))
+            foreach (var sub in SafeEnumerateDirectories(dir))
             {
                 var name = Path.GetFileName(sub);
                 if (SkippedFolders.Contains(name, StringComparer.OrdinalIgnoreCase))
                     continue;
 
+                // Folder links can point back up the tree, so don't follow them.
+                if (IsLink(sub))
+                    continue;
+
                 // A nested project's files belong to that project.
-                if (Directory.EnumerateFiles(sub, "*.csproj").Any())
+                if (SafeEnumerateFiles(sub, "*.csproj").Any())
                     continue;
 
                 pending.Push(sub);
@@ -274,10 +348,21 @@ public static class ResxLocator
         }
     }
 
-    /// <summary>The ResourcesPath set in AddLocalization(...), read from Program.cs or Startup.cs.</summary>
+    private static bool IsLink(string dir)
+    {
+        try { return (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>The ResourcesPath set in AddLocalization(...), read from any .cs file, checking Program.cs and Startup.cs first.</summary>
     private static string? FindResourcesPath(IEnumerable<string> files)
     {
-        foreach (var file in files.Where(f => Path.GetFileName(f) is "Program.cs" or "Startup.cs"))
+        var sources = files
+            .Where(f => f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => Path.GetFileName(f) is "Program.cs" or "Startup.cs" ? 0 : 1);
+
+        foreach (var file in sources)
         {
             var match = ResourcesPathSetting.Match(File.ReadAllText(file));
             if (match.Success)
@@ -315,7 +400,7 @@ public static class ResxLocator
     }
 
     /// <summary>
-    /// The neutral .resx named after the type whose resource name shares the most leading parts with the expected one,
+    /// The .resx named after the type whose resource name shares the most leading parts with the expected one,
     /// e.g. Resources/Pages/Index.resx over Resources/Index.resx for Resources.Pages.Admin.Index.
     /// </summary>
     private static string? ClosestByName(IEnumerable<string> resxFiles, string simpleName, string expected, Func<string, string> manifestName)

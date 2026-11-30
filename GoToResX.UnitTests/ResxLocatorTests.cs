@@ -97,6 +97,65 @@ public sealed class ResxLocatorTests : IDisposable
     }
 
     [Fact]
+    public void DoesNotFallBackToAnotherComponentsResx()
+    {
+        Write("Project.Web/Project.Web.csproj", "<Project />");
+        Write("Project.Web/Program.cs", ProgramWithResourcesPath);
+        Write("Project.Web/Pages/Index.razor", IndexRazor);
+        Write("Project.Web/Resources/Pages/Index.resx");
+        var razor = Write("Project.Web/Pages/Admin/Index.razor", IndexRazor);
+
+        Assert.Null(Locate(razor)!.ResxPath);
+    }
+
+    [Fact]
+    public void OpensCultureFileWhenThereIsNoNeutralOne()
+    {
+        Write("Project.Web/Project.Web.csproj", "<Project />");
+        Write("Project.Web/Program.cs", ProgramWithResourcesPath);
+        var razor = Write("Project.Web/Pages/Index.razor", IndexRazor);
+        var en = Write("Project.Web/Resources/Pages/Index.en.resx");
+        Write("Project.Web/Resources/Pages/Index.fr.resx");
+
+        Assert.Equal(en, Locate(razor)!.ResxPath);
+    }
+
+    [Fact]
+    public void FindsResourcesPathOutsideProgramCs()
+    {
+        Write("Project.Web/Project.Web.csproj", "<Project />");
+        Write("Project.Web/Program.cs", "builder.Services.AddAppServices();");
+        Write("Project.Web/Setup/ServiceSetup.cs", ProgramWithResourcesPath);
+        var razor = Write("Project.Web/Pages/Admin/Index.razor", IndexRazor);
+        Write("Project.Web/Resources/Pages/Index.resx");
+        var admin = Write("Project.Web/Resources/Pages/Admin/Index.resx");
+
+        Assert.Equal(admin, Locate(razor)!.ResxPath);
+    }
+
+    [Fact]
+    public void UsesRootNamespaceFromDirectoryBuildProps()
+    {
+        Write("Directory.Build.props", "<Project><PropertyGroup><RootNamespace>Contoso.Web</RootNamespace></PropertyGroup></Project>");
+        Write("src/Web/Web.csproj", "<Project />");
+        Write("src/Web/Program.cs", ProgramWithResourcesPath);
+        var razor = Write("src/Web/Pages/Index.razor", IndexRazor);
+
+        Assert.Equal("Contoso.Web.Pages.Index", Locate(razor)!.LocalizerType);
+    }
+
+    [Fact]
+    public void ProjectRootNamespaceOverridesDirectoryBuildProps()
+    {
+        Write("Directory.Build.props", "<Project><PropertyGroup><RootNamespace>Contoso.Shared</RootNamespace></PropertyGroup></Project>");
+        Write("src/Web/Web.csproj", "<Project><PropertyGroup><RootNamespace>Contoso.Web</RootNamespace></PropertyGroup></Project>");
+        Write("src/Web/Program.cs", ProgramWithResourcesPath);
+        var razor = Write("src/Web/Pages/Index.razor", IndexRazor);
+
+        Assert.Equal("Contoso.Web.Pages.Index", Locate(razor)!.LocalizerType);
+    }
+
+    [Fact]
     public void UsesRootNamespaceFromProjectFile()
     {
         Write("src/Web/Web.csproj", "<Project><PropertyGroup><RootNamespace>Contoso.Web</RootNamespace></PropertyGroup></Project>");
